@@ -547,3 +547,25 @@ button.delete:hover {
         flex-direction: column;
     }
 }
+
+
+/* Payment methods and tags */
+.field-help, .muted {
+    display: block;
+    margin-top: 6px;
+    color: var(--muted);
+    font-size: 12px;
+}
+.expense-tags {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 5px;
+}
+.tag-pill {
+    display: inline-block;
+    padding: 4px 8px;
+    border-radius: 999px;
+    background: #f0eafa;
+    color: #62479a;
+    font-size: 12px;
+}

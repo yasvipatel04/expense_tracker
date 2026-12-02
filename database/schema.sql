@@ -20,6 +20,8 @@ CREATE TABLE IF NOT EXISTS expenses (
         ON DELETE RESTRICT
 ) ENGINE=InnoDB;
 
+
+
 CREATE TABLE IF NOT EXISTS monthly_budgets (
     budget_id INT AUTO_INCREMENT PRIMARY KEY,
     category_id INT NOT NULL,
@@ -35,6 +37,57 @@ CREATE TABLE IF NOT EXISTS monthly_budgets (
         ON UPDATE CASCADE
         ON DELETE RESTRICT
 ) ENGINE=InnoDB;
+
+
+CREATE TABLE IF NOT EXISTS payment_methods (
+    payment_method_id INT AUTO_INCREMENT PRIMARY KEY,
+    method_name VARCHAR(50) NOT NULL UNIQUE
+) ENGINE=InnoDB;
+
+INSERT IGNORE INTO payment_methods (method_name) VALUES
+    ('Cash'), ('Credit Card'), ('Debit Card'), ('Bank Transfer');
+
+ALTER TABLE expenses
+    ADD COLUMN payment_method_id INT NULL;
+
+UPDATE expenses
+SET payment_method_id = (
+    SELECT payment_method_id
+    FROM payment_methods
+    WHERE method_name = 'Cash'
+)
+WHERE payment_method_id IS NULL;
+
+ALTER TABLE expenses
+    MODIFY payment_method_id INT NOT NULL,
+    ADD CONSTRAINT fk_expenses_payment_method
+        FOREIGN KEY (payment_method_id)
+        REFERENCES payment_methods(payment_method_id)
+        ON UPDATE CASCADE
+        ON DELETE RESTRICT;
+
+CREATE TABLE IF NOT EXISTS tags (
+    tag_id INT AUTO_INCREMENT PRIMARY KEY,
+    tag_name VARCHAR(50) NOT NULL UNIQUE
+) ENGINE=InnoDB;
+
+CREATE TABLE IF NOT EXISTS expense_tags (
+    expense_id INT NOT NULL,
+    tag_id INT NOT NULL,
+    assigned_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+    PRIMARY KEY (expense_id, tag_id),
+    CONSTRAINT fk_expense_tags_expense
+        FOREIGN KEY (expense_id)
+        REFERENCES expenses(expense_id)
+        ON UPDATE CASCADE
+        ON DELETE CASCADE,
+    CONSTRAINT fk_expense_tags_tag
+        FOREIGN KEY (tag_id)
+        REFERENCES tags(tag_id)
+        ON UPDATE CASCADE
+        ON DELETE CASCADE
+) ENGINE=InnoDB;
+
 
 
 

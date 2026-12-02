@@ -1,5 +1,6 @@
 <?php
 require __DIR__ . "/config/db_connection.php";
+require __DIR__ . "/includes/expense_tags.php";
 
 function getOrCreateCategoryId($con, $categoryName)
 {
@@ -60,16 +61,29 @@ if ($_SERVER["REQUEST_METHOD"] === "POST" && isset($_POST["description"])) {
     $expenseDate = $_POST["expense_date"] ?? "";
     $categoryId = $_POST["category_id"] ?? "";
     $customCategory = trim($_POST["custom_category"] ?? "");
+    $paymentMethodId = $_POST["payment_method_id"] ?? "";
+    $tagInput = trim($_POST["tags"] ?? "");
+
+    try {
+        $tagNames = parseTagNames($tagInput);
+    } catch (InvalidArgumentException $exception) {
+        $tagNames = [];
+        $error = $exception->getMessage();
+    }
 
     if (
+        $error !== "" ||
         $description === "" ||
         strlen($description) > 255 ||
         !is_numeric($amount) ||
         (float)$amount <= 0 ||
         $expenseDate === "" ||
-        !ctype_digit((string)$categoryId)
+        !ctype_digit((string)$categoryId) ||
+        !ctype_digit((string)$paymentMethodId)
     ) {
-        $error = "Please enter valid information in every field.";
+        if ($error === "") {
+            $error = "Please enter valid information in every field.";
+        }
         $activeTab = "add";
     } else {
         $stmt = mysqli_prepare(
@@ -95,27 +109,37 @@ if ($_SERVER["REQUEST_METHOD"] === "POST" && isset($_POST["description"])) {
         }
 
         if ($error === "") {
-            $stmt = mysqli_prepare(
-                $con,
-                "INSERT INTO expenses
-                    (description, amount, expense_date, category_id)
-                 VALUES (?, ?, ?, ?)"
-            );
+            mysqli_begin_transaction($con);
+            try {
+                $stmt = mysqli_prepare(
+                    $con,
+                    "INSERT INTO expenses
+                        (description, amount, expense_date, category_id, payment_method_id)
+                     VALUES (?, ?, ?, ?, ?)"
+                );
+                mysqli_stmt_bind_param(
+                    $stmt,
+                    "sdsii",
+                    $description,
+                    $amount,
+                    $expenseDate,
+                    $categoryId,
+                    $paymentMethodId
+                );
+                mysqli_stmt_execute($stmt);
+                $newExpenseId = mysqli_insert_id($con);
+                mysqli_stmt_close($stmt);
 
-            mysqli_stmt_bind_param(
-                $stmt,
-                "sdsi",
-                $description,
-                $amount,
-                $expenseDate,
-                $categoryId
-            );
+                replaceExpenseTags($con, $newExpenseId, $tagNames);
+                mysqli_commit($con);
 
-            mysqli_stmt_execute($stmt);
-            mysqli_stmt_close($stmt);
-
-            header("Location: index.php?tab=view&saved=1");
-            exit;
+                header("Location: index.php?tab=view&saved=1");
+                exit;
+            } catch (Throwable $exception) {
+                mysqli_rollback($con);
+                $error = "Could not save the expense. Confirm the database migration was run.";
+                $activeTab = "add";
+            }
         }
 
         $activeTab = "add";
@@ -270,10 +294,16 @@ $offset = ($page - 1) * $perPage;
 
 $listSql = "
     SELECT e.expense_id, e.description, e.amount, e.expense_date,
-           e.category_id, c.category_name
+           e.category_id, c.category_name, pm.method_name,
+           GROUP_CONCAT(DISTINCT t.tag_name ORDER BY t.tag_name SEPARATOR ', ') AS tag_names
     FROM expenses e
     JOIN categories c ON c.category_id = e.category_id
+    JOIN payment_methods pm ON pm.payment_method_id = e.payment_method_id
+    LEFT JOIN expense_tags et ON et.expense_id = e.expense_id
+    LEFT JOIN tags t ON t.tag_id = et.tag_id
     $whereSql
+    GROUP BY e.expense_id, e.description, e.amount, e.expense_date,
+             e.category_id, c.category_name, pm.method_name
     ORDER BY e.expense_date DESC, e.expense_id DESC
     LIMIT ? OFFSET ?
 ";
@@ -297,6 +327,14 @@ $categoriesResult = mysqli_query(
      ORDER BY category_name"
 );
 $categories = mysqli_fetch_all($categoriesResult, MYSQLI_ASSOC);
+
+$paymentMethodsResult = mysqli_query(
+    $con,
+    "SELECT payment_method_id, method_name
+     FROM payment_methods
+     ORDER BY method_name"
+);
+$paymentMethods = mysqli_fetch_all($paymentMethodsResult, MYSQLI_ASSOC);
 
 // Dashboard summary cards
 $statsResult = mysqli_query(
@@ -356,24 +394,27 @@ $monthlyChart = mysqli_fetch_all($monthlyChartResult, MYSQLI_ASSOC);
 $budgetCompareStmt = mysqli_prepare(
     $con,
     "SELECT c.category_id, c.category_name, b.budget_amount,
-            COALESCE(SUM(e.amount), 0) AS actual_spent
+            COALESCE(
+                (
+                    SELECT SUM(e.amount)
+                    FROM expenses e
+                    WHERE e.category_id = c.category_id
+                      AND DATE_FORMAT(e.expense_date, '%Y-%m') = ?
+                ),
+                0
+            ) AS actual_spent
      FROM categories c
      LEFT JOIN monthly_budgets b
        ON b.category_id = c.category_id
       AND b.month_start = ?
-     LEFT JOIN expenses e
-       ON e.category_id = c.category_id
-      AND e.expense_date >= ?
-      AND e.expense_date < ?
      GROUP BY c.category_id, c.category_name, b.budget_amount
      ORDER BY c.category_name"
 );
 mysqli_stmt_bind_param(
     $budgetCompareStmt,
-    "sss",
-    $budgetMonthStart,
-    $budgetMonthStart,
-    $budgetMonthEnd
+    "ss",
+    $budgetMonth,
+    $budgetMonthStart
 );
 mysqli_stmt_execute($budgetCompareStmt);
 $budgetCompareResult = mysqli_stmt_get_result($budgetCompareStmt);
@@ -527,6 +568,25 @@ require __DIR__ . "/includes/header.php";
                                 placeholder="For example, Pet care"
                             >
                         </div>
+                    </div>
+
+                    <div class="field">
+                        <label for="payment_method_id">Payment method</label>
+                        <select id="payment_method_id" name="payment_method_id" required>
+                            <option value="">Choose a payment method</option>
+                            <?php foreach ($paymentMethods as $paymentMethod): ?>
+                                <option value="<?= (int)$paymentMethod["payment_method_id"] ?>">
+                                    <?= htmlspecialchars($paymentMethod["method_name"]) ?>
+                                </option>
+                            <?php endforeach; ?>
+                        </select>
+                    </div>
+
+                    <div class="field">
+                        <label for="tags">Tags (optional)</label>
+                        <input id="tags" name="tags" maxlength="600"
+                               placeholder="For example: work, travel, urgent">
+                        <small class="field-help">Separate tags with commas; up to 10 tags per expense.</small>
                     </div>
                 </div>
 
@@ -828,6 +888,8 @@ require __DIR__ . "/includes/header.php";
                             <th>Amount</th>
                             <th>Date</th>
                             <th>Category</th>
+                            <th>Payment method</th>
+                            <th>Tags</th>
                             <th>Actions</th>
                         </tr>
                     </thead>
@@ -849,6 +911,14 @@ require __DIR__ . "/includes/header.php";
                                         <span class="pill">
                                             <?= htmlspecialchars($expense["category_name"]) ?>
                                         </span>
+                                    </td>
+                                    <td><?= htmlspecialchars($expense["method_name"]) ?></td>
+                                    <td>
+                                        <?php if (!empty($expense["tag_names"])): ?>
+                                            <?= htmlspecialchars($expense["tag_names"]) ?>
+                                        <?php else: ?>
+                                            <span class="muted">No tags</span>
+                                        <?php endif; ?>
                                     </td>
                                     <td>
                                         <div class="row-actions">
@@ -879,7 +949,7 @@ require __DIR__ . "/includes/header.php";
                             <?php endwhile; ?>
                         <?php else: ?>
                             <tr>
-                                <td colspan="5">
+                                <td colspan="7">
                                     No expenses match these filters.
                                 </td>
                             </tr>
@@ -931,6 +1001,3 @@ require __DIR__ . "/includes/header.php";
 </main>
 
 <?php require __DIR__ . "/includes/footer.php"; ?>
-
-
-
